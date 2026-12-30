@@ -192,6 +192,25 @@ class RedshiftDataSessionServiceTest {
     }
 
     @Test
+    void theFirstEntryOfAnAutoCommitBatchCommitsTheSessionsOpenTransaction() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            String session = fixture.service.executeStatement(fixture.request("CREATE LOCAL TEMPORARY TABLE staging(id integer)")
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
+            fixture.service.executeStatement(fixture.reuse(session, "BEGIN"), "us-east-1");
+            fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO staging VALUES (1)"), "us-east-1");
+            ObjectNode batch = fixture.reuse(session, "unused").put("ExecutionMode", "AUTO_COMMIT");
+            batch.remove("Sql");
+            batch.putArray("Sqls").add("INSERT INTO staging VALUES (2)").add("INSERT INTO missing_table VALUES (3)")
+                    .add("INSERT INTO staging VALUES (4)");
+            fixture.service.batchExecuteStatement(batch, "us-east-1");
+            ObjectNode query = fixture.service.executeStatement(fixture.reuse(session, "SELECT COUNT(*) FROM staging"), "us-east-1");
+            ObjectNode result = fixture.service.getStatementResult(fixture.mapper.createObjectNode().put("Id", query.path("Id").asString()));
+            assertEquals(3, result.path("Records").get(0).get(0).path("longValue").asInt());
+            verify(fixture.factory).open(any());
+        }
+    }
+
+    @Test
     void explicitSessionTerminationStillAllowsIdempotentReplay() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
